@@ -1,0 +1,10 @@
+.env
+*.pem
+*.key
+*.credentials.json
+*.db
+*.db-*
+*.lock
+node_modules/
+coverage/
+.DS_Store
