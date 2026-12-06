@@ -1,4 +1,4 @@
-import { cmp, digest, hex, insist, integer, shape } from '../protocol/value.js';
+import { cmp, digest, hex, insist, integer, json, shape } from '../protocol/value.js';
 import { loadEdition, readEdition } from './edition.js';
 
 function roomState(q, room) {
@@ -44,19 +44,38 @@ function snapshot(q, room) {
   });
 }
 
+function currentCaption(q, room, cue) {
+  const row = q.get('SELECT published FROM cues WHERE room=? AND cue=?', room, cue);
+  insist(row, 'playback-integrity', 'Playback references an unknown caption', 500);
+  return row.published === null ? null : approved(q, room, cue, row.published);
+}
+
 function currentDelta(q, room, after, head) {
-  const changed = q.all('SELECT sequence,cue FROM output WHERE room=? AND sequence>? ORDER BY sequence', room, after);
+  const changed = q.all('SELECT * FROM output WHERE room=? AND sequence>? ORDER BY sequence', room, after);
   insist(changed.length === head - after && changed.every((item, index) => item.sequence === after + index + 1),
     'playback-integrity', 'Playback sequence is incomplete', 500);
-  const final = new Map(changed.map(item => [item.cue, item.sequence]));
   const operations = [];
+  // Ordinary per-cue positions converge to the latest position touching each cue,
+  // preserving the convergent incremental wire contract.
+  const final = new Map(changed.filter(item => item.kind === 'cue')
+    .map(item => [item.cue, item.sequence]));
   for (const [cue, sequence] of final) {
-    const row = q.get('SELECT published FROM cues WHERE room=? AND cue=?', room, cue);
-    insist(row, 'playback-integrity', 'Playback references an unknown caption', 500);
-    if (row.published === null) operations.push({ cue, sequence, caption: null });
-    else operations.push({ cue, sequence, caption: approved(q, room, cue, row.published) });
+    operations.push({ cue, sequence, caption: currentCaption(q, room, cue) });
   }
-  return operations.sort((a, b) => a.sequence - b.sequence || cmp(a.cue, b.cue));
+  // A grouped relocation is one sequence position whose items are committed by
+  // the player as a single batch, so the old and new pairs can never be mixed.
+  for (const row of changed) {
+    if (row.kind !== 'movement') continue;
+    const payload = json(row.payload, 'movement playback payload');
+    insist(payload?.movement && Array.isArray(payload.items), 'playback-integrity',
+      'Movement position is missing its group payload', 500);
+    operations.push({
+      sequence: row.sequence,
+      movement: payload.movement,
+      items: payload.items.map(item => ({ cue: item.cue, caption: currentCaption(q, room, item.cue) })),
+    });
+  }
+  return operations.sort((a, b) => a.sequence - b.sequence || cmp(a.cue ?? a.movement, b.cue ?? b.movement));
 }
 
 export function playback(q, room, binding, raw) {

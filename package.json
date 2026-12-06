@@ -9,6 +9,7 @@
     "start": "node bin/main.js",
     "test": "node --test tests/*.test.js",
     "build": "node bin/build.js",
-    "acceptance": "node bin/acceptance.js"
+    "acceptance": "node bin/acceptance.js",
+    "demo:swap": "node bin/demo-swap.js"
   }
 }

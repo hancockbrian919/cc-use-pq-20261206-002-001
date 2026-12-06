@@ -12,7 +12,8 @@ function advance(q, room, cue, revision, now) {
   const result = q.get('UPDATE rooms SET sequence=sequence+1 WHERE name=? RETURNING sequence', room.id);
   insist(result, 'room-integrity', 'Programme room is absent from the store', 500);
   q.run('UPDATE cues SET published=? WHERE room=? AND cue=?', revision, room.id, cue);
-  q.run('INSERT INTO output VALUES (?,?,?,?,?)', room.id, result.sequence, cue, revision, now);
+  q.run('INSERT INTO output (room,sequence,cue,revision,occurred) VALUES (?,?,?,?,?)',
+    room.id, result.sequence, cue, revision, now);
   return result.sequence;
 }
 

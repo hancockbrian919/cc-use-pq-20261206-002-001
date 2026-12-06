@@ -7,6 +7,7 @@ import { playback } from '../programme/playback.js';
 import { decide, reviewView, withdraw } from '../programme/publication.js';
 import { deliveryStatus } from '../programme/monitor.js';
 import { readiness, rundown } from '../programme/rundown.js';
+import { decideMovement, movementList, movementView, prepareMovement } from '../programme/movement.js';
 import { insist, shape } from '../protocol/value.js';
 
 function draft(q, trust, request, now) {
@@ -42,6 +43,12 @@ const routes = {
   rundown: { role: 'reviewer', run: (q, trust, { room, document }) => rundown(q, room, document.payload) },
   decide: { role: 'reviewer', write: true, run: (q, trust, { room, document, identity }, now) =>
     decide(q, room, document.principal, identity.record.name, document.payload, now) },
+  move: { role: 'writer', write: true, run: (q, trust, { room, document, identity }, now) =>
+    prepareMovement(q, room, document.principal, identity.record.name, document.payload, now) },
+  movement: { role: 'reviewer', run: (q, trust, { room, document }) => movementView(q, room, document.payload) },
+  movements: { role: 'reviewer', run: (q, trust, { room, document }) => movementList(q, room, document.payload) },
+  'move-decide': { role: 'reviewer', write: true, run: (q, trust, { room, document, identity }, now) =>
+    decideMovement(q, room, document.principal, identity.record.name, document.payload, now) },
   withdraw: { role: 'operator', write: true, run: (q, trust, { room, document }, now) =>
     withdraw(q, room, document.principal, document.payload, now) },
   block: { role: 'operator', write: true, run: (q, trust, { room, document }, now) =>

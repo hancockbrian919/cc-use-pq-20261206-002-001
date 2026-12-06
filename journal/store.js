@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { insist } from '../protocol/value.js';
 
 const APP = 0x54435031;
-const VERSION = 1;
+const VERSION = 2;
 const schema = `
 CREATE TABLE identity (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -51,9 +51,11 @@ CREATE TABLE reviews (
 CREATE TABLE output (
   room TEXT NOT NULL REFERENCES rooms(name),
   sequence INTEGER NOT NULL CHECK(sequence > 0),
-  cue TEXT NOT NULL,
+  cue TEXT,
   revision INTEGER,
   occurred INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'cue' CHECK(kind IN ('cue','movement')),
+  payload TEXT,
   PRIMARY KEY(room,sequence),
   FOREIGN KEY(room,cue) REFERENCES cues(room,cue),
   FOREIGN KEY(room,cue,revision) REFERENCES editions(room,cue,revision)
@@ -65,6 +67,22 @@ CREATE TABLE blocked (
   occurred INTEGER NOT NULL,
   reason TEXT NOT NULL,
   PRIMARY KEY(room,principal)
+) STRICT;
+CREATE TABLE movements (
+  room TEXT NOT NULL REFERENCES rooms(name),
+  movement TEXT NOT NULL,
+  principal TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('prepared','applied','rejected')),
+  plan TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  decided INTEGER,
+  reviewer TEXT,
+  decision TEXT CHECK(decision IS NULL OR decision IN ('publish','reject')),
+  sequence INTEGER,
+  result TEXT,
+  PRIMARY KEY(room,movement)
 ) STRICT;
 CREATE TABLE operations (
   principal TEXT NOT NULL,
@@ -91,6 +109,30 @@ CREATE TABLE audit (
 CREATE INDEX published_cues ON cues(room,published) WHERE published IS NOT NULL;
 CREATE INDEX programme_editions ON editions(room,start_ms,end_ms);
 CREATE INDEX operation_evidence ON audit(room,actor,event,reference);
+CREATE INDEX movement_queue ON movements(room,status,movement);
+`;
+
+const migrationV1toV2 = `
+ALTER TABLE output ADD COLUMN kind TEXT NOT NULL DEFAULT 'cue' CHECK(kind IN ('cue','movement'));
+ALTER TABLE output ADD COLUMN payload TEXT;
+CREATE TABLE movements (
+  room TEXT NOT NULL REFERENCES rooms(name),
+  movement TEXT NOT NULL,
+  principal TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('prepared','applied','rejected')),
+  plan TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  decided INTEGER,
+  reviewer TEXT,
+  decision TEXT CHECK(decision IS NULL OR decision IN ('publish','reject')),
+  sequence INTEGER,
+  result TEXT,
+  PRIMARY KEY(room,movement)
+) STRICT;
+CREATE INDEX movement_queue ON movements(room,status,movement);
+PRAGMA user_version=2;
 `;
 
 function connect(path) {
@@ -152,9 +194,14 @@ export function open(file) {
   closeSync(openSync(file, 'r+'));
   const db = connect(file);
   try {
-    insist(db.prepare('PRAGMA application_id').get().application_id === APP &&
-      db.prepare('PRAGMA user_version').get().user_version === VERSION,
-    'database-version', 'This is not a supported caption service store', 500);
+    const applicationId = db.prepare('PRAGMA application_id').get().application_id;
+    const userVersion = db.prepare('PRAGMA user_version').get().user_version;
+    insist(applicationId === APP, 'database-version', 'This is not a supported caption service store', 500);
+    if (userVersion === 1) {
+      db.exec(migrationV1toV2);
+    } else {
+      insist(userVersion === VERSION, 'database-version', 'This is not a supported caption service store', 500);
+    }
     return view(db);
   } catch (error) {
     db.close();

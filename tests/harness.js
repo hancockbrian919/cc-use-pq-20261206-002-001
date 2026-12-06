@@ -82,6 +82,13 @@ export function createFixture(t, options = {}) {
     draft: (payload, op, room = MAIN) => act('editor', room, 'draft', payload, op),
     decide: (entry, decision = 'publish', room = MAIN) =>
       act('independent', room, 'decide', { ...entry, decision }),
+    move: (payload, op, room = MAIN, actor = 'editor') => act(actor, room, 'move', payload, op),
+    movement: (movement, actor = 'independent', room = MAIN) =>
+      act(actor, room, 'movement', { movement }),
+    movements: (status = 'any', after = null, limit = 32, actor = 'independent', room = MAIN) =>
+      act(actor, room, 'movements', { status, after, limit }),
+    moveDecide: (entry, decision = 'publish', actor = 'independent', room = MAIN) =>
+      act(actor, room, 'move-decide', { movement: entry.movement, digest: entry.digest, decision }),
     frame: (payload = { after: null, token: null }, room = MAIN) => act('screen', room, 'playback', payload).result,
     audit: (room = MAIN, head = null) => act('manager', room, 'verify', { head }).result,
   };

@@ -1,4 +1,4 @@
-import { insist, integer, shape } from '../protocol/value.js';
+import { insist, integer, json, shape } from '../protocol/value.js';
 
 function options(value) {
   shape(value, ['after', 'limit'], 'playback activity request');
@@ -17,6 +17,19 @@ function recordedAction(q, room, output) {
   return {
     sequence: output.sequence, cue: output.cue, at: output.occurred,
     revision: output.revision, action: label, actor: event.actor,
+  };
+}
+
+function movementAction(q, room, output) {
+  const payload = json(output.payload, 'movement activity payload');
+  const event = q.get(`SELECT actor FROM audit WHERE room=? AND reference=?
+    AND event='movement-approved' AND json_extract(details,'$.sequence')=?`,
+  room, payload.movement, output.sequence);
+  insist(event, 'activity-integrity', 'Movement position has no matching approval ledger', 500);
+  return {
+    sequence: output.sequence, at: output.occurred, action: 'movement',
+    actor: event.actor, movement: payload.movement,
+    items: payload.items.map(item => ({ cue: item.cue, revision: item.revision })),
   };
 }
 
@@ -39,7 +52,9 @@ export function deliveryStatus(q, room, raw) {
     head: row.sequence,
     oldestIncrementalCursor: Math.max(0, row.sequence - room.retention),
     ...statistics,
-    events: entries.map(item => recordedAction(q, room.id, item)),
+    events: entries.map(item => item.kind === 'movement'
+      ? movementAction(q, room.id, item)
+      : recordedAction(q, room.id, item)),
     next: entries.at(-1)?.sequence ?? after,
     hasMore,
   };

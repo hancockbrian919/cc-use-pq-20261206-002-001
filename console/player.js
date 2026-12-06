@@ -53,17 +53,40 @@ function apply(previous, raw, room, directory) {
   insist(head.after >= previous.cursor.after, 'player-regression', 'Gateway position moved backwards');
   const byCue = new Map(previous.captions.map(item => [item.cue, item]));
   let sequence = previous.cursor.after;
-  const updates = different(list(raw.changes, 0, 128, 'playback changes'), item => item?.cue, 'updated cues');
+  const updates = list(raw.changes, 0, 128, 'playback changes');
+  const applyCaption = (cue, value) => {
+    const target = slug(cue, 'updated cue');
+    if (value === null) {
+      byCue.delete(target);
+      return;
+    }
+    const edited = caption(value, room);
+    insist(edited.cue === target, 'player-cue', 'Change points to another cue');
+    byCue.set(target, edited);
+  };
   for (const item of updates) {
-    shape(item, ['cue', 'sequence', 'caption'], 'playback change');
-    const cue = slug(item.cue, 'updated cue');
-    sequence = integer(item.sequence, sequence + 1, head.after, 'changed sequence');
-    if (item.caption === null) {
-      byCue.delete(cue);
+    insist(item && typeof item === 'object', 'player-change', 'Playback change must be an object');
+    if (Object.hasOwn(item, 'movement')) {
+      // One grouped relocation at one sequence: every item is folded into the
+      // local snapshot before the overlap/order check and the atomic file rename.
+      shape(item, ['sequence', 'movement', 'items'], 'playback group change');
+      sequence = integer(item.sequence, sequence + 1, head.after, 'changed sequence');
+      const movement = slug(item.movement, 'movement');
+      const groupItems = list(item.items, 1, 16, 'group changes');
+      const seen = new Set();
+      for (const groupItem of groupItems) {
+        shape(groupItem, ['cue', 'caption'], 'playback group item');
+        const cue = slug(groupItem.cue, 'updated cue');
+        insist(!seen.has(cue), 'player-group', 'A movement updates the same cue twice');
+        seen.add(cue);
+        applyCaption(cue, groupItem.caption);
+      }
+      insist(movement.length > 0, 'player-group', 'Movement identifier is empty');
     } else {
-      const edited = caption(item.caption, room);
-      insist(edited.cue === cue, 'player-cue', 'Change points to another cue');
-      byCue.set(cue, edited);
+      shape(item, ['cue', 'sequence', 'caption'], 'playback change');
+      const cue = slug(item.cue, 'updated cue');
+      sequence = integer(item.sequence, sequence + 1, head.after, 'changed sequence');
+      applyCaption(cue, item.caption);
     }
   }
   insist(sequence === head.after, 'player-incomplete', 'Gateway omitted changes through the supplied position');

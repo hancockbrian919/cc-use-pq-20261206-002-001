@@ -1,5 +1,6 @@
-import { insist, stable } from '../protocol/value.js';
+import { insist, json, stable } from '../protocol/value.js';
 import { loadEdition } from '../programme/edition.js';
+import { movementDigest } from '../programme/movement.js';
 import { verifyAudit } from './audit.js';
 
 function agreement(value, message) {
@@ -21,7 +22,8 @@ function verifiedActor(trust, room, entry, blocked, roles) {
 }
 
 const eventRoles = Object.freeze({ draft: 'writer', publish: 'reviewer', reject: 'reviewer',
-  withdraw: 'operator', 'access-blocked': 'operator' });
+  withdraw: 'operator', 'access-blocked': 'operator',
+  'movement-submitted': 'writer', 'movement-approved': 'reviewer', 'movement-rejected': 'reviewer' });
 
 function reviewedAt(q, room, cue, revision) {
   const entry = q.get('SELECT decided FROM reviews WHERE room=? AND cue=? AND revision=?', room, cue, revision);
@@ -73,7 +75,7 @@ function verifyOperation(q, room, entry) {
 export function reconcile(q, trust, room, anchor) {
   const cues = new Map();
   const blocked = new Set();
-  const totals = { editions: 0, reviews: 0, operations: 0, sequence: 0 };
+  const totals = { editions: 0, reviews: 0, operations: 0, sequence: 0, movements: 0 };
   const verified = verifyAudit(q, room, anchor, entry => {
     const current = cues.get(entry.reference);
     verifiedActor(trust, room, entry, blocked, eventRoles);
@@ -89,7 +91,19 @@ export function reconcile(q, trust, room, anchor) {
         confirmDecision(q, trust, entry, room, current);
         totals.reviews++;
         if (entry.event === 'publish') {
-          verifyPosition(q, room, entry, ++totals.sequence, entry.details.revision);
+          if (entry.details.movement) {
+            // The group activation owns exactly one playback position, verified by
+            // the movement-approved event after all derived revisions are recorded.
+            const groupRow = q.get('SELECT payload FROM output WHERE room=? AND sequence=?',
+              room, entry.details.sequence);
+            const groupPayload = groupRow && json(groupRow.payload, 'movement output');
+            agreement(groupPayload?.movement === entry.details.movement &&
+              groupPayload.items.some(item => item.cue === entry.reference &&
+                item.revision === entry.details.revision && item.digest === entry.details.digest),
+              'Movement publication event does not match its atomic group position');
+          } else {
+            verifyPosition(q, room, entry, ++totals.sequence, entry.details.revision);
+          }
           current.published = entry.details.revision;
         }
         break;
@@ -106,9 +120,43 @@ export function reconcile(q, trust, room, anchor) {
       case 'access-blocked':
         verifyControl(q, room, entry, blocked);
         break;
+      case 'movement-submitted': {
+        const row = q.get('SELECT * FROM movements WHERE room=? AND movement=?', room, entry.reference);
+        agreement(row && row.principal === entry.actor && row.created === entry.occurred &&
+          row.digest === entry.details.digest && row.plan === stable(entry.details.plan) &&
+          entry.details.digest === movementDigest(room, entry.details.plan),
+          'Movement group does not match its submitted ledger record');
+        totals.movements++;
+        break;
+      }
+      case 'movement-rejected': {
+        const row = q.get('SELECT * FROM movements WHERE room=? AND movement=?', room, entry.reference);
+        agreement(row?.status === 'rejected' && row.reviewer === entry.actor &&
+          row.decided === entry.occurred && row.decision === 'reject' &&
+          row.digest === entry.details.digest && row.sequence === null,
+          'Movement rejection does not match its stored decision');
+        break;
+      }
+      case 'movement-approved': {
+        const row = q.get('SELECT * FROM movements WHERE room=? AND movement=?', room, entry.reference);
+        agreement(row?.status === 'applied' && row.reviewer === entry.actor &&
+          row.decided === entry.occurred && row.decision === 'publish' &&
+          row.digest === entry.details.digest && row.sequence === entry.details.sequence,
+          'Movement approval does not match its stored result');
+        const output = q.get('SELECT * FROM output WHERE room=? AND sequence=?', room, entry.details.sequence);
+        agreement(output?.kind === 'movement' && output.cue === null && output.revision === null &&
+          output.occurred === entry.occurred, 'Movement did not create one atomic playback position');
+        const payload = json(output.payload, 'movement output payload');
+        agreement(payload.movement === entry.reference &&
+          stable(payload.items) === stable(entry.details.items),
+          'Atomic movement position differs from the approved group');
+        ++totals.sequence;
+        break;
+      }
       case 'operation':
         agreement(historicalGrant(trust, room, entry.actor,
-          { draft: 'writer', decide: 'reviewer', withdraw: 'operator', block: 'operator' }[entry.details.action],
+          { draft: 'writer', decide: 'reviewer', withdraw: 'operator', block: 'operator',
+            move: 'writer', 'move-decide': 'reviewer' }[entry.details.action],
           entry.occurred, blocked), 'Operation record does not have its original role');
         verifyOperation(q, room, entry);
         totals.operations++;
@@ -127,6 +175,7 @@ export function reconcile(q, trust, room, anchor) {
     reviews: q.get('SELECT count(*) AS n FROM reviews WHERE room=?', room).n,
     operations: q.get('SELECT count(*) AS n FROM operations WHERE room=?', room).n,
     sequence: q.get('SELECT count(*) AS n FROM output WHERE room=?', room).n,
+    movements: q.get('SELECT count(*) AS n FROM movements WHERE room=?', room).n,
   };
   agreement(blocked.size === q.get('SELECT count(*) AS n FROM blocked WHERE room=?', room).n &&
     stable(counts) === stable(totals) && q.get('SELECT sequence FROM rooms WHERE name=?', room)?.sequence === totals.sequence,
